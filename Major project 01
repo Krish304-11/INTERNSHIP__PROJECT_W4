@@ -1,29 +1,351 @@
-import pandas as pd
+from database import get_connection
+from datetime import date, timedelta
 
-# Load CSV file
-df = pd.read_csv("employees.csv")
 
-# Display data
-print("Employee Data:")
-print(df)
+def add_book():
+    title = input("Enter book title: ").strip()
+    author = input("Enter author: ").strip()
+    category = input("Enter category: ").strip()
 
-# Calculate average salary
-average_salary = df["Salary"].mean()
-print("\nAverage Salary:", average_salary)
+    if not title or not author:
+        print("Title and author are required.")
+        return
 
-# Count employees in each department
-department_count = df["Department"].value_counts()
-print("\nDepartment Count:")
-print(department_count)
+    try:
+        quantity = int(input("Enter quantity: "))
+        if quantity <= 0:
+            print("Quantity must be positive.")
+            return
+    except ValueError:
+        print("Invalid quantity.")
+        return
 
-# Filter employees above salary threshold
-threshold = 50000
-high_salary = df[df["Salary"] > threshold]
+    conn = get_connection()
 
-print("\nEmployees with salary above", threshold)
-print(high_salary)
+    conn.execute("""
+        INSERT INTO books (title, author, category, quantity, available)
+        VALUES (?, ?, ?, ?, ?)
+    """, (title, author, category, quantity, quantity))
 
-# Export results to a new CSV
-high_salary.to_csv("high_salary_employees.csv", index=False)
+    conn.commit()
+    conn.close()
 
-print("\nResults exported successfully!")
+    print("Book added successfully!")
+
+
+def view_books():
+    conn = get_connection()
+
+    books = conn.execute(
+        "SELECT * FROM books ORDER BY title"
+    ).fetchall()
+
+    print("\n========== BOOK INVENTORY ==========")
+
+    if not books:
+        print("No books available.")
+    else:
+        for book in books:
+            print(
+                f"ID: {book['book_id']} | "
+                f"Title: {book['title']} | "
+                f"Author: {book['author']} | "
+                f"Category: {book['category']} | "
+                f"Available: {book['available']}/{book['quantity']}"
+            )
+
+    conn.close()
+
+
+def search_book():
+    keyword = input("Enter title, author or category: ").strip()
+    pattern = f"%{keyword}%"
+
+    conn = get_connection()
+
+    books = conn.execute("""
+        SELECT * FROM books
+        WHERE title LIKE ?
+           OR author LIKE ?
+           OR category LIKE ?
+        ORDER BY title
+    """, (pattern, pattern, pattern)).fetchall()
+
+    print("\n========== SEARCH RESULTS ==========")
+
+    if not books:
+        print("No matching books found.")
+    else:
+        for book in books:
+            print(
+                f"ID: {book['book_id']} | "
+                f"Title: {book['title']} | "
+                f"Author: {book['author']} | "
+                f"Category: {book['category']} | "
+                f"Available: {book['available']}/{book['quantity']}"
+            )
+
+    conn.close()
+
+
+def issue_book():
+    try:
+        book_id = int(input("Enter book ID: "))
+        student_id = int(input("Enter student ID: "))
+    except ValueError:
+        print("Invalid ID.")
+        return
+
+    conn = get_connection()
+
+    book = conn.execute(
+        "SELECT * FROM books WHERE book_id = ?",
+        (book_id,)
+    ).fetchone()
+
+    if not book:
+        print("Book not found.")
+        conn.close()
+        return
+
+    if book["available"] <= 0:
+        print("Book is not available.")
+        conn.close()
+        return
+
+    issue_date = date.today()
+    due_date = issue_date + timedelta(days=14)
+
+    conn.execute("""
+        INSERT INTO issued_books
+        (book_id, student_id, issue_date, due_date, returned)
+        VALUES (?, ?, ?, ?, ?)
+    """, (
+        book_id,
+        student_id,
+        issue_date,
+        due_date,
+        0
+    ))
+
+    conn.execute("""
+        UPDATE books
+        SET available = available - 1
+        WHERE book_id = ?
+    """, (book_id,))
+
+    conn.commit()
+    conn.close()
+
+    print("Book issued successfully!")
+    print(f"Issue date: {issue_date}")
+    print(f"Due date: {due_date}")
+
+
+def return_book():
+    try:
+        issue_id = int(input("Enter issue ID: "))
+    except ValueError:
+        print("Invalid issue ID.")
+        return
+
+    conn = get_connection()
+
+    record = conn.execute("""
+        SELECT * FROM issued_books
+        WHERE issue_id = ? AND returned = 0
+    """, (issue_id,)).fetchone()
+
+    if not record:
+        print("Invalid issue ID or book already returned.")
+        conn.close()
+        return
+
+    return_date = date.today()
+
+    conn.execute("""
+        UPDATE issued_books
+        SET returned = 1,
+            return_date = ?
+        WHERE issue_id = ?
+    """, (return_date, issue_id))
+
+    conn.execute("""
+        UPDATE books
+        SET available = available + 1
+        WHERE book_id = ?
+    """, (record["book_id"],))
+
+    conn.commit()
+    conn.close()
+
+    print("Book returned successfully!")
+
+
+def view_issued_books():
+    conn = get_connection()
+
+    records = conn.execute("""
+        SELECT
+            issued_books.issue_id,
+            issued_books.student_id,
+            issued_books.issue_date,
+            issued_books.due_date,
+            issued_books.return_date,
+            books.title
+        FROM issued_books
+        JOIN books
+        ON issued_books.book_id = books.book_id
+        ORDER BY issued_books.issue_id
+    """).fetchall()
+
+    print("\n========== ISSUED BOOKS ==========")
+
+    if not records:
+        print("No issued books found.")
+    else:
+        for record in records:
+            status = "Returned" if record["return_date"] else "Not Returned"
+
+            print(
+                f"Issue ID: {record['issue_id']} | "
+                f"Student ID: {record['student_id']} | "
+                f"Book: {record['title']} | "
+                f"Issue Date: {record['issue_date']} | "
+                f"Due Date: {record['due_date']} | "
+                f"Status: {status}"
+            )
+
+    conn.close()
+
+
+def main():
+    while True:
+        print("\n========== LIBRARY MANAGEMENT SYSTEM ==========")
+        print("1. Add Book")
+        print("2. View Books")
+        print("3. Search Book")
+        print("4. Issue Book")
+        print("5. Return Book")
+        print("6. View Issued Books")
+        print("7. Exit")
+
+        choice = input("Enter your choice: ").strip()
+
+        if choice == "1":
+            add_book()
+
+        elif choice == "2":
+            view_books()
+
+        elif choice == "3":
+            search_book()
+
+        elif choice == "4":
+            issue_book()
+
+        elif choice == "5":
+            return_book()
+
+        elif choice == "6":
+            view_issued_books()
+
+        elif choice == "7":
+            print("Thank you for using the Library Management System!")
+            break
+
+        else:
+            print("Invalid choice. Please try again.")
+
+
+if __name__ == "__main__":
+    main()
+
+
+import sqlite3
+DB_NAME = "library.db"
+def get_connection():
+    conn = sqlite3.connect(DB_NAME)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    return conn
+def initialize_database():
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS books (
+            book_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            author TEXT NOT NULL,
+            category TEXT,
+            quantity INTEGER NOT NULL CHECK (quantity >= 0),
+            available INTEGER NOT NULL CHECK (available >= 0)
+        )
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS members (
+            member_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            email TEXT UNIQUE,
+            phone TEXT
+        )
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS transactions (
+            transaction_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            book_id INTEGER NOT NULL,
+            member_id INTEGER NOT NULL,
+            issue_date TEXT NOT NULL,
+            due_date TEXT NOT NULL,
+            return_date TEXT,
+            FOREIGN KEY (book_id) REFERENCES books (book_id),
+            FOREIGN KEY (member_id) REFERENCES members (member_id)
+        )
+    """)
+    conn.commit()
+    conn.close()
+
+from database import initialize_database
+import library
+def main():
+    initialize_database()
+    while True:
+        print("\n")
+        print("=" * 45)
+        print(" LIBRARY MANAGEMENT SYSTEM")
+        print("=" * 45)
+        print("1. Add New Book")
+        print("2. View All Books")
+        print("3. Search Book")
+        print("4. Register Member")
+        print("5. View Members")
+        print("6. Issue Book")
+        print("7. Return Book")
+        print("8. View Issue History")
+        print("9. Library Summary")
+        print("10. Exit")
+        choice = input("\nEnter your choice: ").strip()
+        if choice == "1":
+            library.add_book()
+        elif choice == "2":
+            library.view_books()
+        elif choice == "3":
+            library.search_book()
+        elif choice == "4":
+            library.add_member()
+        elif choice == "5":
+            library.view_members()
+        elif choice == "6":
+            library.issue_book()
+        elif choice == "7":
+            library.return_book()
+        elif choice == "8":
+            library.issue_history()
+        elif choice == "9":
+            library.library_summary()
+        elif choice == "10":
+            print("Thank you for using Library Management System!")
+            break
+        else:
+            print("Invalid choice! Please try again.")
+if __name__ == "__main__":
